@@ -217,19 +217,28 @@ def test_failed_move_returns_error_and_keeps_original_location(app, tmp_path, mo
     assert app.vault.get_entry(entry_id).body == "原正文\r\n  AbC 与空格  \n"
 
 
-def test_idle_lock_while_choosing_location_prevents_pending_move(app, tmp_path):
-    save_fake_entry(app)
+@pytest.mark.parametrize("dirty", [False, True], ids=["clean", "unsaved"])
+def test_idle_lock_while_choosing_location_prevents_pending_move(app, tmp_path, dirty):
+    entry_id = save_fake_entry(app)
     source = app.vault.path
     original = source.read_bytes()
     config = stored_config(app)
     target = tmp_path / "idle"
     target.mkdir()
+    if dirty:
+        app.title.set("虚构未保存的新标题")
+        app.body.insert("end", "虚构未保存的正文改动")
+    expected = app.editor_entry()
+    assert app.dirty() == dirty
 
     def choose_after_timeout(**options):
         # 文件夹选择期间，正文应已遮蔽；超时后待处理迁移也必须取消。
-        assert app.body.get("1.0", "end-1c") == ""
+        assert app.title.get() == "" and app.body.get("1.0", "end-1c") == ""
+        assert str(app.body.cget("state")) == "disabled"
         app.last_activity = time.monotonic() - 100000
         app.check_idle()
+        assert not app.vault.is_unlocked
+        assert (app.draft is not None) == dirty
         return str(target)
 
     with patch("local_vault.app.filedialog.askdirectory", side_effect=choose_after_timeout), \
@@ -239,6 +248,12 @@ def test_idle_lock_while_choosing_location_prevents_pending_move(app, tmp_path):
     assert not app.vault.is_unlocked and app.body.get("1.0", "end-1c") == ""
     assert app.vault.path == source and source.read_bytes() == original
     assert stored_config(app) == config and not (target / "vault.lvault").exists()
+    if dirty:
+        with patch.object(app, "dialog_password", return_value=PASSWORD):
+            assert app.ensure_unlocked()
+        assert app.draft is None and app.dirty()
+        assert app.editor_entry() == expected
+        assert app.vault.get_entry(entry_id).title == "虚构位置条目"
 
 
 @pytest.mark.parametrize("action", ["choose", "cancel", "idle"])

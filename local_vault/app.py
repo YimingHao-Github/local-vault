@@ -426,6 +426,7 @@ class VaultApp:
         self.original = None
         self.draft = None
         self.blocked_draft = None
+        self.hidden_editor = None
         self.dialogs = set()
         self.session_epoch = 0
         self.write_depth = 0
@@ -576,8 +577,15 @@ class VaultApp:
 
     def lock_for_idle(self):
         failure = None
-        if self.dirty():
+        entry = None
+        if self.hidden_editor is not None:
+            hidden_entry, original = self.hidden_editor
+            self.hidden_editor = None
+            if (hidden_entry.title, hidden_entry.body) != original:
+                entry = hidden_entry
+        elif self.dirty():
             entry = self.editor_entry()
+        if entry is not None:
             try:
                 self.draft = self.vault.seal_draft(entry)
             except Exception as exc:
@@ -608,14 +616,17 @@ class VaultApp:
     def file_dialog(self, chooser, **options):
         """选择文件期间提前遮蔽正文；返回时先检查锁定。"""
         epoch = self.session_epoch
-        entry = self.editor_entry() if str(self.body.cget("state")) != "disabled" else None
-        original = self.original
+        if str(self.body.cget("state")) != "disabled":
+            self.hidden_editor = self.editor_entry(), self.original
         self.set_editor(None)
         try:
             return chooser(parent=self.root, **options)
         finally:
             self.check_idle()
-            if epoch == self.session_epoch and self.vault.is_unlocked and entry is not None:
+            hidden_editor = self.hidden_editor
+            self.hidden_editor = None
+            if epoch == self.session_epoch and self.vault.is_unlocked and hidden_editor is not None:
+                entry, original = hidden_editor
                 self.set_editor(entry)
                 self.original = original
 
@@ -696,8 +707,11 @@ class VaultApp:
             self.checked.intersection_update(valid)
             for entry_id, title in titles:
                 if search in title.casefold():
+                    display_title = title.strip()
+                    if len(display_title) > 2:
+                        display_title = display_title[:2] + "…"
                     self.tree.insert("", "end", iid=entry_id,
-                                     values=("☑" if entry_id in self.checked else "☐", title))
+                                     values=("☑" if entry_id in self.checked else "☐", display_title))
             if self.current_id and self.tree.exists(self.current_id):
                 self.tree.selection_set(self.current_id)
             self.check_label.configure(text=f"已勾选 {len(self.checked)} 项（含搜索结果外的勾选）")
@@ -884,17 +898,15 @@ class VaultApp:
     def delete_entry(self):
         selected = self.tree.selection()
         entry_id = selected[0] if selected else self.current_id
-        if not entry_id:
+        epoch = self.session_epoch
+        if not entry_id or not self.ensure_unlocked() or not self.continue_session(epoch):
             return
         title = dict(self.vault.list_titles()).get(entry_id, "")
-        epoch = self.session_epoch
         if not messagebox.askyesno("删除条目", f"确认删除“{title}”？\n当前条目的未保存编辑也将丢弃。此操作会立即保存。", parent=self.root):
             return
-        if not self.continue_session(epoch, require_unlocked=False):
+        if not self.continue_session(epoch):
             return
         try:
-            if not self.ensure_unlocked():
-                return
             with self.writing():
                 self.vault.delete(entry_id)
                 if self.current_id == entry_id:

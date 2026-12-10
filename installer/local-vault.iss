@@ -1,6 +1,6 @@
 ; 本地密匣：每用户安装，默认保险库随程序安装目录保存。
 #ifndef AppVersion
-  #define AppVersion "1.0.2"
+  #define AppVersion "1.0.3"
 #endif
 #ifndef AppIdentifier
   #define AppIdentifier "9F903D62-C3EA-4F18-9544-C1CE2EF5A762"

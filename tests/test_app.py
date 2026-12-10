@@ -141,6 +141,37 @@ def test_title_search_and_checkbox_without_unlock(app):
     assert app.checked == set()
 
 
+def test_main_list_abbreviates_titles_without_changing_search_or_editor(app):
+    full_title = "  虚构完整原标题  "
+    long_id = app.vault.put_entry(full_title, "虚构正文")
+    one_id = app.vault.put_entry("甲", "虚构单字条目")
+    two_id = app.vault.put_entry("乙丙", "虚构双字条目")
+    other_id = app.vault.put_entry("丁戊己", "虚构三字条目")
+    expected = {long_id: "虚构…", one_id: "甲", two_id: "乙丙", other_id: "丁戊…"}
+
+    app.manual_lock()
+    app.refresh_list()
+    assert not app.vault.is_unlocked
+    assert {entry_id: app.tree.set(entry_id, "title") for entry_id in app.tree.get_children()} == expected
+
+    app.search.set("完整原标题")
+    assert app.tree.get_children() == (long_id,)
+    assert not app.vault.is_unlocked
+    app.tree.selection_set(long_id)
+    with patch.object(app, "dialog_password", return_value="虚构测试主密码-123-完整长口令"):
+        app.select_entry()
+
+    assert app.vault.is_unlocked
+    assert app.title_entry.get() == full_title
+    app.search.set("")
+    assert {entry_id: app.tree.set(entry_id, "title") for entry_id in app.tree.get_children()} == expected
+
+    app.body.insert("end", "修改")
+    assert app.save()
+    assert app.vault.get_entry(long_id) == Entry(long_id, full_title, "虚构正文修改")
+    assert app.tree.set(long_id, "title") == "虚构…"
+
+
 def test_close_cancel_keeps_application_alive(app):
     app.set_editor(Entry("", "新标题", "未保存"))
     app.original = None
@@ -793,6 +824,35 @@ def test_new_password_dialog_rejects_short_password_and_keeps_exact_long_phrase(
     assert len(rejected) == 1
 
 
+def test_locked_delete_prompts_for_password_before_showing_full_title(app):
+    full_title = "虚构删除确认的完整原标题"
+    entry_id = app.vault.put_entry(full_title, "虚构待删除正文")
+    app.refresh_list()
+    app.tree.selection_set(entry_id)
+
+    def confirm(title, message, **options):
+        assert app.vault.is_unlocked
+        assert full_title in message
+        return True
+
+    with patch("local_vault.app.messagebox.askyesno", side_effect=confirm) as confirmation:
+        app.last_activity = time.monotonic() - 100000
+        app.delete_entry()
+        assert not app.vault.is_unlocked
+        confirmation.assert_not_called()
+
+        with patch.object(app, "dialog_password", return_value=None) as password:
+            app.delete_entry()
+        password.assert_called_once()
+        confirmation.assert_not_called()
+        assert app.vault.list_titles() == [(entry_id, full_title)]
+
+        with patch.object(app, "dialog_password", return_value="虚构测试主密码-123-完整长口令"):
+            app.delete_entry()
+        confirmation.assert_called_once()
+        assert app.vault.list_titles() == []
+
+
 def test_expired_delete_confirmation_cannot_resume_old_action(app):
     entry_id = app.vault.put_entry("虚构删除确认", "保留原正文")
     app.set_editor(app.vault.get_entry(entry_id))
@@ -801,12 +861,14 @@ def test_expired_delete_confirmation_cannot_resume_old_action(app):
     def stale_confirmation(*args, **kwargs):
         app.last_activity = time.monotonic() - 100000
         app.idle_tick()
+        assert not app.vault.is_unlocked
+        assert app.ensure_unlocked()
         return True
 
     with patch("local_vault.app.messagebox.askyesno", side_effect=stale_confirmation), \
-         patch.object(app, "dialog_password") as password, \
+         patch.object(app, "dialog_password", return_value="虚构测试主密码-123-完整长口令") as password, \
          patch.object(app.vault, "delete") as delete:
         app.delete_entry()
-    password.assert_not_called()
+    password.assert_called_once()
     delete.assert_not_called()
-    assert app.vault.path.read_bytes() == original and not app.vault.is_unlocked
+    assert app.vault.path.read_bytes() == original
